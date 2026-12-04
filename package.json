@@ -1,0 +1,13 @@
+{
+  "name": "ritm-bot",
+  "version": "1.0.0",
+  "description": "Telegram Mini App: obiceiuri zilnice cu streak + sarcini, memento la 21:00",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}
