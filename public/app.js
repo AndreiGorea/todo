@@ -176,7 +176,74 @@
   }
   function demoSnapshot() { const s = JSON.parse(JSON.stringify(demo)); s.today = C.todayKey(demo.tz); return s; }
 
+  /* ---------- mod autonom: fără server, datele în Telegram CloudStorage ---------- */
+  let LOCAL = !DEMO && String(window.API_BASE || '').toLowerCase() === 'local';
+  let local = null, lastChunks = 0, saveTimer = 0;
+  const CS = tg && tg.CloudStorage && tg.isVersionAtLeast && tg.isVersionAtLeast('6.9') ? tg.CloudStorage : null;
+  const csCall = (fn, ...args) => new Promise(res => {
+    try { CS[fn](...args, (err, val) => res(err ? null : val)); } catch (e) { res(null); }
+  });
+  async function localLoad() {
+    let txt = null, at = 0;
+    if (CS) {
+      const meta = await csCall('getItem', 'ritm_meta');
+      try {
+        const m = meta ? JSON.parse(meta) : null;
+        if (m && m.n) {
+          const keys = Array.from({ length: m.n }, (_, i) => 'ritm_' + i);
+          const vals = await csCall('getItems', keys);
+          if (vals) { txt = keys.map(k => vals[k] || '').join(''); at = m.at || 0; lastChunks = m.n; }
+        }
+      } catch (e) { txt = null; }
+    }
+    try {
+      const ls = JSON.parse(localStorage.getItem('ritm_state') || 'null');
+      if (ls && ls.data && (!txt || (ls.at || 0) > at)) txt = ls.data;
+    } catch (e) { /* ignore */ }
+    let u = null;
+    try { u = txt ? JSON.parse(txt) : null; } catch (e) { u = null; }
+    const tu = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) || {};
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Chisinau';
+    if (!u || !Array.isArray(u.habits)) {
+      u = C.newUser(tu.id || 0, tz);
+      u.lang = I.detect(tu.language_code || navigator.language);
+    }
+    if (tu.first_name) u.name = tu.first_name;
+    if (C.validTz(tz)) u.tz = tz;
+    return u;
+  }
+  function localSave() { clearTimeout(saveTimer); saveTimer = setTimeout(localFlush, 350); }
+  async function localFlush() {
+    const data = JSON.stringify(local), at = Date.now();
+    try { localStorage.setItem('ritm_state', JSON.stringify({ at, data })); } catch (e) { /* ignore */ }
+    if (!CS) return;
+    const chunks = [];
+    for (let i = 0; i < data.length; i += 3500) chunks.push(data.slice(i, i + 3500));
+    for (let i = 0; i < chunks.length; i++) await csCall('setItem', 'ritm_' + i, chunks[i]);
+    await csCall('setItem', 'ritm_meta', JSON.stringify({ n: chunks.length, at }));
+    if (lastChunks > chunks.length) await csCall('removeItems', Array.from({ length: lastChunks - chunks.length }, (_, i) => 'ritm_' + (chunks.length + i)));
+    lastChunks = chunks.length;
+  }
+  function localSnapshot() {
+    const today = C.todayKey(local.tz);
+    return {
+      name: local.name, tz: local.tz, lang: local.lang, reminderTime: local.reminderTime, remindersOn: local.remindersOn,
+      morningOn: local.morningOn, morningTime: local.morningTime, weeklyOn: local.weeklyOn,
+      habits: JSON.parse(JSON.stringify(local.habits)), tasks: JSON.parse(JSON.stringify(local.tasks)),
+      today, voice: false, local: true
+    };
+  }
+  window.addEventListener('pagehide', () => { if (LOCAL && local) localFlush(); });
+
   async function api(method, path, body) {
+    if (LOCAL) {
+      if (!local) local = await localLoad();
+      const today = C.todayKey(local.tz);
+      if (path === '/api/action') { C.apply(local, body, today); localSave(); }
+      else if (path === '/api/state') C.prune(local, today);
+      else { const e = new Error(t('voice_unsupported')); throw e; }
+      return localSnapshot();
+    }
     if (DEMO) {
       if (!demo) demo = demoUser();
       await new Promise(r => setTimeout(r, 40));
@@ -184,7 +251,9 @@
       return demoSnapshot();
     }
     const isBlob = typeof Blob !== 'undefined' && body instanceof Blob;
-    const r = await fetch(API + path, {
+    let r;
+    try {
+      r = await fetch(API + path, {
       method,
       headers: {
         'content-type': isBlob ? (body.type || 'audio/webm') : 'application/json',
@@ -192,7 +261,16 @@
         'x-timezone': Intl.DateTimeFormat().resolvedOptions().timeZone || ''
       },
       body: body ? (isBlob ? body : JSON.stringify(body)) : undefined
-    });
+      });
+    } catch (e) {
+      if (!API && path === '/api/state') { LOCAL = true; return api(method, path, body); }
+      throw e;
+    }
+    // fără server (ex. GitHub Pages) → trecem pe modul autonom
+    if (!API && path === '/api/state' && (r.status === 404 || r.status === 405 || !(r.headers.get('content-type') || '').includes('json'))) {
+      LOCAL = true;
+      return api(method, path, body);
+    }
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { const e = new Error(j.error || 'Error ' + r.status); e.apiCode = j.code; throw e; }
     return j;
@@ -209,7 +287,9 @@
       if (!oldToday && /[?&]view=stats/.test(location.search)) setTimeout(openStats, 500);
     } catch (e) {
       app.className = '';
-      app.innerHTML = `<div class="error-view"><div class="big">⚠️</div><h2>${esc(t('conn_error'))}</h2><div>${esc(e.message)}</div>
+      const noServer = !API && /github\.io$/i.test(location.hostname);
+      const msg = noServer ? 'GitHub Pages găzduiește doar interfața. Scrie adresa serverului în public/config.js (API_BASE).' : e.message;
+      app.innerHTML = `<div class="error-view"><div class="big">⚠️</div><h2>${esc(t('conn_error'))}</h2><div>${esc(msg)}</div>
         <button class="primary" style="margin-top:22px" data-act="retry">${esc(t('retry'))}</button></div>`;
     }
   }
@@ -387,16 +467,16 @@
         <div class="card">
           <div class="row" data-act="stats"><div class="main">📊 ${esc(t('stats'))}</div>
             <div class="val">${ICON.chev}</div></div>
-          <div class="row" data-act="settings"><div class="main">${esc(t('reminder'))}</div>
-            <div class="val">${d.remindersOn ? esc(d.reminderTime) : esc(t('off'))} ${ICON.chev}</div></div>
+          ${d.local ? '' : `<div class="row" data-act="settings"><div class="main">${esc(t('reminder'))}</div>
+            <div class="val">${d.remindersOn ? esc(d.reminderTime) : esc(t('off'))} ${ICON.chev}</div></div>`}
           <div class="row" data-act="settings"><div class="main">${esc(t('language'))}</div>
             <div class="val">${esc(I.LANG_NAME[lang()])} ${ICON.chev}</div></div>
         </div>
-        <div class="caption">${esc(t('foot_caption'))}</div>
+        <div class="caption">${esc(t(d.local ? 'local_note' : 'foot_caption'))}</div>
         ${DEMO ? `<div class="center"><span class="demo-badge">${esc(t('demo'))}</span></div>` : ''}
       </section>
       <div class="fabs">
-        <button class="fab mic" data-act="voice" aria-label="${esc(t('voice'))}">${ICON.mic}</button>
+        ${d.local ? '' : `<button class="fab mic" data-act="voice" aria-label="${esc(t('voice'))}">${ICON.mic}</button>`}
         <button class="fab" data-act="add" aria-label="${esc(t('add'))}">${ICON.plus}</button>
       </div>`;
 
@@ -712,7 +792,7 @@
   /* ---------- calendar ---------- */
   function calendarHTML(task) {
     const month = fmt(task.date, { month: 'short' }).replace('.', '').toUpperCase();
-    const order = PLATFORM === 'ios' || PLATFORM === 'macos' ? ['apple', 'google', 'file']
+    const order = S.d.local ? ['google'] : PLATFORM === 'ios' || PLATFORM === 'macos' ? ['apple', 'google', 'file']
       : PLATFORM === 'android' ? ['google', 'file', 'apple'] : ['google', 'apple', 'file'];
     const btn = {
       apple: `<button data-cal="apple"><span class="bi apple">${ICON.apple}</span>${esc(t('cal_apple'))}</button>`,
@@ -728,9 +808,28 @@
       <div class="list-btns cal-btns">${order.map(k => btn[k]).join('')}</div>
       <button class="ghost" data-cal="no">${esc(t('cal_no'))}</button>`;
   }
+  function googleLink(task) {
+    const p2 = n => String(n).padStart(2, '0');
+    const d = task.date.replace(/-/g, '');
+    let dates;
+    if (task.time) {
+      const [h, m] = task.time.split(':').map(Number);
+      let em = h * 60 + m + 30, ed = task.date;
+      if (em >= 1440) { em -= 1440; ed = C.addDays(task.date, 1); }
+      dates = `${d}T${p2(h)}${p2(m)}00/${ed.replace(/-/g, '')}T${p2(Math.floor(em / 60))}${p2(em % 60)}00`;
+    } else dates = `${d}/${C.addDays(task.date, 1).replace(/-/g, '')}`;
+    return 'https://calendar.google.com/calendar/render?' + new URLSearchParams({ action: 'TEMPLATE', text: task.title, dates, ctz: S.d.tz, details: 'Ritm' });
+  }
   async function calendarAction(kind, taskId) {
     haptic('light');
     await S.lastAct.catch(() => {});
+    if (S.d.local) {
+      const task = S.d.tasks.find(x => x.id === taskId);
+      if (!task) return false;
+      const url = googleLink(task);
+      try { tg.openLink(url); } catch (e) { window.open(url, '_blank'); }
+      return true;
+    }
     if (DEMO) { toast('📅 ' + (kind === 'file' ? t('cal_sent') : kind === 'apple' ? t('cal_apple') : t('cal_google'))); return true; }
     try {
       if (kind === 'file') { await api('POST', '/api/calendar/send', { id: taskId }); toast(t('cal_sent')); return true; }
@@ -1200,7 +1299,7 @@
       <div class="label">${ICON.globe} ${esc(t('language'))}</div>
       <div class="seg seg3" data-i="${I.LANGS.indexOf(lang())}"><span class="thumb"></span>
         ${I.LANGS.map(l => `<button data-lang="${l}" class="${l === lang() ? 'on' : ''}">${esc(I.LANG_NAME[l])}</button>`).join('')}</div>
-      <div class="label">${esc(t('reminder'))}</div>
+      ${d.local ? `<div class="caption" style="padding-bottom:16px">${esc(t('local_note'))}</div>` : `<div class="label">${esc(t('reminder'))}</div>
       <div class="list-btns" style="margin-bottom:8px">
         <div class="set-row"><span>${esc(t('reminder'))}</span><label class="switch"><input type="checkbox" id="s-on" ${d.remindersOn ? 'checked' : ''}><span></span></label></div>
         <div class="set-row"><span>${esc(t('time'))}</span><input type="time" id="s-time" value="${esc(d.reminderTime)}"></div>
@@ -1212,7 +1311,8 @@
         <div class="set-row"><span>${esc(t('time'))}</span><input type="time" id="s-mtime" value="${esc(d.morningTime || '08:00')}"></div>
         <div class="set-row"><span>📊 ${esc(t('weekly'))}</span><label class="switch"><input type="checkbox" id="s-won" ${d.weeklyOn ? 'checked' : ''}><span></span></label></div>
       </div>
-      <div class="caption" style="padding-bottom:16px">${esc(t('weekly_caption'))}<br><br>${esc(t('timezone'))}: ${esc(d.tz)}</div>`);
+      <div class="caption" style="padding-bottom:16px">${esc(t('weekly_caption'))}<br><br>${esc(t('timezone'))}: ${esc(d.tz)}</div>`}`);
+    if (!d.local) {
     sheet.querySelector('#s-mon').addEventListener('change', e => { haptic('select'); act({ type: 'settings', morningOn: e.target.checked }); });
     sheet.querySelector('#s-won').addEventListener('change', e => { haptic('select'); act({ type: 'settings', weeklyOn: e.target.checked }); });
     sheet.querySelector('#s-mtime').addEventListener('change', e => { if (C.TIME_RE.test(e.target.value)) act({ type: 'settings', morningTime: e.target.value }); });
@@ -1220,6 +1320,7 @@
     sheet.querySelector('#s-time').addEventListener('change', e => {
       if (C.TIME_RE.test(e.target.value)) { act({ type: 'settings', reminderTime: e.target.value }); toast(t('reminder_at', { t: e.target.value })); }
     });
+    }
     sheet.addEventListener('click', e => {
       if (e.target.closest('[data-x="close"]')) return closeSheet();
       const b = e.target.closest('[data-lang]');
