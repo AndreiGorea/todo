@@ -640,6 +640,44 @@ html.dark .bi.apple { background: #fff; color: #000; }
 @keyframes growX { from { transform: scaleX(0); } }
 .hpct { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; min-width: 42px; text-align: right; }
 
+
+/* ================= v4: urgent, termen limită, backup ================= */
+.urgent-badge {
+  display: inline-flex; align-items: center; gap: 2px; padding: 1px 7px; border-radius: 99px;
+  background: color-mix(in srgb, var(--red) 14%, transparent); color: var(--red); font-size: 13px; font-weight: 700;
+}
+.due-badge {
+  display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 99px;
+  background: var(--fill); color: var(--text2); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.due-badge.near { background: color-mix(in srgb, var(--orange) 15%, transparent); color: var(--orange); }
+.due-badge.soon, .due-badge.over { background: color-mix(in srgb, var(--red) 14%, transparent); color: var(--red); }
+.due-badge.over { animation: pulse 1.8s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .55; } }
+.row .sub { flex-wrap: wrap; row-gap: 4px; }
+.row.task.urgent::after {
+  content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 0 3px 3px 0; background: var(--red);
+  animation: fadeIn .4s both;
+}
+.row.task.urgent .check.sm { border-color: color-mix(in srgb, var(--red) 70%, var(--text3)); }
+.switch.red-sw input:checked + span { background: var(--red); }
+.due-wrap input { min-width: 140px; }
+
+.backup-hero { display: grid; place-items: center; padding: 4px 0 18px; }
+.bk-icon {
+  width: 76px; height: 76px; border-radius: 20px; display: grid; place-items: center; font-size: 40px;
+  background: linear-gradient(145deg, #5AC8FA, var(--accent)); box-shadow: 0 12px 30px color-mix(in srgb, var(--accent) 35%, transparent);
+  animation: calPop .7s cubic-bezier(.34, 1.56, .64, 1) both;
+}
+.bk-btns button { display: flex; align-items: center; gap: 12px; color: var(--text); font-weight: 500; }
+.bk-btns button + button::before { left: 60px; }
+.bk-btns button.busy { opacity: .5; }
+.bk-text {
+  width: 100%; border: 0; outline: 0; border-radius: var(--radius); background: var(--scard); color: var(--text);
+  padding: 12px; font: 13px/1.4 ui-monospace, Menlo, monospace; resize: vertical; margin-bottom: 10px;
+  -webkit-user-select: text; user-select: text;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }

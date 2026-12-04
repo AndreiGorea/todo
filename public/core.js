@@ -167,6 +167,8 @@
         const from = clean(a.from, 40), note = String(a.note == null ? '' : a.note).trim().slice(0, 600);
         if (from) task.from = from;
         if (note) task.note = note;
+        if (a.urgent) task.urgent = true;
+        if (isKey(a.due)) task.due = a.due;
         u.tasks.push(task);
         return;
       }
@@ -180,6 +182,15 @@
           else if (TIME_RE.test(a.time)) t.time = a.time;
           else throw err('e_time');
         }
+        if (a.urgent !== undefined) { if (a.urgent) t.urgent = true; else delete t.urgent; }
+        if (a.due !== undefined) { if (isKey(a.due)) t.due = a.due; else delete t.due; }
+        return;
+      }
+      case 'restore': {
+        const r = cleanBackup(a.data);
+        if (!r) throw err('e_invalid');
+        Object.assign(u, r);
+        u.lastReminded = null; u.lastMorning = null;
         return;
       }
       case 'task.toggle': {
@@ -259,6 +270,28 @@
     cut(rx('[iî]n fiecare zi|zilnic|every ?day|daily|each day|каждый день|ежедневно'), () => { type = 'habit'; days = [0, 1, 2, 3, 4, 5, 6]; });
     if (type === 'task') cut(rx('[iî]n zilele lucr[aă]toare|every weekday|on weekdays|по будням'), () => { type = 'habit'; days = [1, 2, 3, 4, 5]; });
 
+    // urgent
+    let urgent = false, due = null;
+    cut(rx('urgent[aă]?|urgen[tț]|срочно|срочная|срочный|asap|urgently'), () => { urgent = true; });
+
+    // date explicite: 12.12.2026, 12/12, 12-12-26
+    const DATE = '(\\d{1,2})[./-](\\d{1,2})(?:[./-](\\d{2,4}))?';
+    const dmy = (d, m, y) => {
+      d = +d; m = +m;
+      let yy = y ? +y : +today.slice(0, 4);
+      if (y && y.length === 2) yy += 2000;
+      if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+      let k = `${yy}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      if (!isKey(k) || new Date(k + 'T00:00:00Z').getUTCDate() !== d) return null;
+      if (!y && k < today) k = `${yy + 1}${k.slice(4)}`;
+      return k;
+    };
+    // termen limită: „până pe 12.12.2026”, „до 12.12”, „by 12/12”
+    cut(new RegExp(B + '(?:p[aâ]n[aă](?:\\s+(?:pe|la|[iî]n))?|termen(?:\\s+limit[aă])?(?:\\s+(?:pe|la))?|deadline|до|к|by|until|before|due)\\s+(?:data\\s+de\\s+|the\\s+)?' + DATE + E, 'iu'),
+      m => { const k = dmy(m[2], m[3], m[4]); if (!k) return false; due = k; });
+    cut(new RegExp(B + '(?:(?:pe|on|la|[iî]n|на)\\s+)?(?:data\\s+de\\s+)?' + DATE + E, 'iu'),
+      m => { const k = dmy(m[2], m[3], m[4]); if (!k) return false; date = k; });
+
     // ora
     const ampm = (h, ap) => {
       ap = (ap || '').toLowerCase().replace(/\./g, '');
@@ -298,7 +331,43 @@
       .replace(/\s+/g, ' ').replace(/^[\s,.;:!?-]+|[\s,.;:!?-]+$/g, '').trim();
     if (!title) title = String(input || '').trim();
     title = title.charAt(0).toUpperCase() + title.slice(1);
-    return { type, title: title.slice(0, 140), date: type === 'task' ? (date || today) : null, time: type === 'task' ? time : null, days };
+    const isTask = type === 'task';
+    return { type, title: title.slice(0, 140), date: isTask ? (date || today) : null, time: isTask ? time : null, days, urgent: isTask && urgent, due: isTask ? due : null };
+  }
+
+  /* ---------- backup ---------- */
+  const SETTINGS_KEYS = ['lang', 'reminderTime', 'remindersOn', 'morningOn', 'morningTime', 'weeklyOn'];
+  function makeBackup(u) {
+    const data = { habits: u.habits, tasks: u.tasks };
+    for (const k of SETTINGS_KEYS) if (u[k] !== undefined) data[k] = u[k];
+    return { app: 'ritm', v: 1, exported: new Date().toISOString(), data };
+  }
+  // validează un backup (obiect sau text); întoarce câmpurile de copiat în user sau null
+  function cleanBackup(input) {
+    let o = input;
+    if (typeof o === 'string') { try { o = JSON.parse(o); } catch (e) { return null; } }
+    if (o && o.data && typeof o.data === 'object') o = o.data;
+    if (!o || !Array.isArray(o.habits) || !Array.isArray(o.tasks)) return null;
+    const ids = new Set();
+    const okId = id => { const v = typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id) && !ids.has(id) ? id : uid(); ids.add(v); return v; };
+    const habits = o.habits.slice(0, 60).filter(h => h && clean(h.title, 60)).map((h, i) => ({
+      id: okId(h.id), title: clean(h.title, 60), emoji: clean(h.emoji, 8) || '✨', color: pickColor(h.color, i),
+      days: cleanDays(h.days), createdAt: isKey(h.createdAt) ? h.createdAt : '2000-01-01',
+      done: Array.isArray(h.done) ? [...new Set(h.done.filter(isKey))].sort() : []
+    }));
+    const tasks = o.tasks.slice(0, 1000).filter(t => t && clean(t.title, 140) && isKey(t.date)).map(t => {
+      const x = { id: okId(t.id), title: clean(t.title, 140), date: t.date, time: TIME_RE.test(t.time || '') ? t.time : null, done: !!t.done, doneDate: t.done && isKey(t.doneDate) ? t.doneDate : null };
+      if (t.from) x.from = clean(t.from, 40);
+      if (t.note) x.note = String(t.note).slice(0, 600);
+      if (t.urgent) x.urgent = true;
+      if (isKey(t.due)) x.due = t.due;
+      return x;
+    });
+    const out = { habits, tasks };
+    if (['ro', 'ru', 'en'].includes(o.lang)) out.lang = o.lang;
+    for (const k of ['reminderTime', 'morningTime']) if (TIME_RE.test(o[k] || '')) out[k] = o[k];
+    for (const k of ['remindersOn', 'morningOn', 'weeklyOn']) if (typeof o[k] === 'boolean') out[k] = o[k];
+    return out;
   }
 
   /* ---------- statistici ---------- */
@@ -378,6 +447,6 @@
   return {
     COLORS, TIME_RE, todayKey, localTime, isKey, validTz, addDays, weekday, toMin,
     isScheduled, isDone, streak, bestStreak, stats, pending, apply, prune, newUser, uid, parseText, zonedToUtc,
-    habitDay, tasksDoneOn, rangeStats, weekStart, weekdayRates, matchItems, looksDone
+    makeBackup, cleanBackup, habitDay, tasksDoneOn, rangeStats, weekStart, weekdayRates, matchItems, looksDone
   };
 });

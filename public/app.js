@@ -168,6 +168,7 @@
     u.habits.push(mk(tx[3], '🧘', '#AF52DE', [0, 1, 2, 3, 4, 5, 6], 0, .5, 5));
     u.habits[0].done.push(today);
     u.tasks.push({ id: C.uid(), title: tx[4], date: today, time: null, done: false, doneDate: null });
+    u.tasks.push({ id: C.uid(), title: { ro: 'Depune declarația de impozit', ru: 'Подать налоговую декларацию', en: 'File the tax return' }[L], date: today, time: null, done: false, doneDate: null, urgent: true, due: C.addDays(today, 8) });
     u.tasks.push({ id: C.uid(), title: tx[5], date: C.addDays(today, -1), time: null, done: false, doneDate: null, from: 'Premier Energy', note: 'Factura pentru noiembrie: 342 lei. Termen de plată: 5 decembrie.' });
     for (let i = 1; i < 120; i++) if (i % 3 === 0 || i % 7 === 1) u.tasks.push({ id: C.uid(), title: [tx[4], tx[6], tx[7]][i % 3], date: C.addDays(today, -i), time: null, done: true, doneDate: C.addDays(today, -i) });
     u.tasks.push({ id: C.uid(), title: tx[6], date: today, time: '21:00', done: false, doneDate: null });
@@ -319,6 +320,9 @@
   function tasksFor(sel) {
     const d = S.d, today = d.today;
     const order = (a, b) => {
+      if (!!a.urgent !== !!b.urgent) return a.urgent ? -1 : 1;
+      const da = a.due || '9999', db = b.due || '9999';
+      if (da !== db) return da < db ? -1 : 1;
       const oa = a.date < today ? 0 : 1, ob = b.date < today ? 0 : 1;
       if (oa !== ob) return oa - ob;
       if (a.date !== b.date) return a.date < b.date ? -1 : 1;
@@ -398,14 +402,25 @@
     </div>`;
   }
 
+  function dueBadge(due, today) {
+    const left = Math.round((Date.parse(due) - Date.parse(today)) / 86400000);
+    let txt, cls;
+    if (left < 0) { txt = t('due_over', { d: shortDate(due) }); cls = 'over'; }
+    else if (left === 0) { txt = t('due_today'); cls = 'soon'; }
+    else if (left === 1) { txt = t('due_tomorrow'); cls = 'soon'; }
+    else { txt = `${t('due_by', { d: shortDate(due) })} · ${t('due_in', { n: left, days: daysWord(left) })}`; cls = left <= 3 ? 'near' : ''; }
+    return `<span class="due-badge ${cls}">⏳ ${esc(txt)}</span>`;
+  }
   function taskRow(x, today, i) {
     const overdue = !x.done && x.date < today;
     const popped = S.pop === x.id;
     const meta = [];
-    if (overdue) meta.push(`<span class="red">${esc(t('overdue'))} · ${esc(shortDate(x.date))}</span>`);
+    if (x.urgent && !x.done) meta.push(`<span class="urgent-badge">❗ ${esc(t('urgent'))}</span>`);
+    if (x.due && !x.done) meta.push(dueBadge(x.due, today));
+    if (overdue && !x.due) meta.push(`<span class="red">${esc(t('overdue'))} · ${esc(shortDate(x.date))}</span>`);
     if (x.time) meta.push(`<span class="time-badge">${ICON.clock}${x.time}</span>`);
     if (x.from) meta.push(`<span class="from-badge">${ICON.fwd}${esc(x.from)}</span>`);
-    return `<div class="row task ${x.done ? 'is-done' : ''} ${popped ? 'just' : ''} ${S.newId === x.id ? 'appear' : ''}" data-act="ot" data-id="${x.id}" style="--i:${i}">
+    return `<div class="row task ${x.urgent && !x.done ? 'urgent' : ''} ${x.done ? 'is-done' : ''} ${popped ? 'just' : ''} ${S.newId === x.id ? 'appear' : ''}" data-act="ot" data-id="${x.id}" style="--i:${i}">
       <button class="check sm ${popped ? 'pop' : ''}" data-act="tt" data-id="${x.id}" aria-label="✓">${ICON.check}</button>
       <div class="main"><div class="title"><span>${esc(x.title)}</span></div>${meta.length ? `<div class="sub">${meta.join('')}</div>` : ''}</div>
     </div>`;
@@ -466,6 +481,8 @@
       <section class="foot s3">
         <div class="card">
           <div class="row" data-act="stats"><div class="main">📊 ${esc(t('stats'))}</div>
+            <div class="val">${ICON.chev}</div></div>
+          <div class="row" data-act="backup"><div class="main">💾 ${esc(t('backup'))}</div>
             <div class="val">${ICON.chev}</div></div>
           ${d.local ? '' : `<div class="row" data-act="settings"><div class="main">${esc(t('reminder'))}</div>
             <div class="val">${d.remindersOn ? esc(d.reminderTime) : esc(t('off'))} ${ICON.chev}</div></div>`}
@@ -556,6 +573,7 @@
       case 'voice': openVoice(); break;
       case 'settings': openSettings(); break;
       case 'stats': openStats(); break;
+      case 'backup': openBackup(); break;
       case 'focus-quick': { const q = document.getElementById('quick'); if (q && e.target !== q) q.focus(); break; }
     }
   });
@@ -574,7 +592,7 @@
     const id = C.uid();
     S.newId = id;
     haptic('light');
-    if (act({ type: 'task.add', id, title: p.title, date, time: p.time }) && date !== S.sel) toast(t('added_for', { d: whenLabel(date, p.time) }));
+    if (act({ type: 'task.add', id, title: p.title, date, time: p.time, due: p.due, urgent: p.urgent }) && date !== S.sel) toast(t('added_for', { d: whenLabel(date, p.time) }));
   });
 
   /* ---------- sheet (panou de jos) ---------- */
@@ -667,6 +685,10 @@
           </div>
           <div class="set-line"><span class="sl-label">${ICON.clock}${esc(t('time'))}</span>
             <span class="time-wrap"><input type="time" id="f-time" value="${st.time || ''}"><button class="clear" data-clear="1" aria-label="×">✕</button></span></div>
+          <div class="set-line"><span class="sl-label">⏳ ${esc(t('deadline'))}</span>
+            <span class="time-wrap due-wrap"><input type="date" id="f-due" min="${today}" value="${st.due || ''}"><button class="clear" data-cleardue="1" aria-label="×">✕</button></span></div>
+          <div class="set-line"><span class="sl-label">❗ ${esc(t('urgent'))}</span>
+            <label class="switch red-sw"><input type="checkbox" id="f-urgent" ${st.urgent ? 'checked' : ''}><span></span></label></div>
           ${mode === 'add' ? `<div class="set-line"><span class="sl-label">📅 ${esc(t('also_calendar'))}</span>
             <label class="switch"><input type="checkbox" id="f-cal"><span></span></label></div>` : ''}
         </div>
@@ -699,6 +721,7 @@
       other.classList.toggle('on', !matched);
       other.querySelector('span').textContent = matched ? t('other_date') : cap(fmt(st.date, { weekday: 'short', day: 'numeric', month: 'short' }));
       $('.time-wrap').classList.toggle('has', !!st.time);
+      $('.due-wrap').classList.toggle('has', !!st.due);
     }
     root.addEventListener('click', e => {
       const b = e.target.closest('button, label');
@@ -715,11 +738,14 @@
       else if (b.dataset.color) { st.color = b.dataset.color; haptic('select'); }
       else if (b.dataset.when) { st.date = b.dataset.when; haptic('select'); }
       else if (b.dataset.clear) { st.time = null; timeIn.value = ''; haptic('select'); }
+      else if (b.dataset.cleardue) { st.due = null; $('#f-due').value = ''; haptic('select'); }
       else return;
       sync();
     });
     $('#f-date').addEventListener('change', e => { if (C.isKey(e.target.value) && e.target.value >= S.d.today) { st.date = e.target.value; sync(); } });
     timeIn.addEventListener('change', () => { st.time = C.TIME_RE.test(timeIn.value) ? timeIn.value : null; sync(); });
+    $('#f-due').addEventListener('change', e => { st.due = C.isKey(e.target.value) ? e.target.value : null; haptic('select'); sync(); });
+    $('#f-urgent').addEventListener('change', e => { st.urgent = e.target.checked; haptic(st.urgent ? 'medium' : 'select'); });
     title.addEventListener('input', () => { st.title = title.value; });
     title.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); onSave(); } });
     sync();
@@ -734,7 +760,7 @@
     let ok;
     if (editingHabit) ok = act({ type: 'habit.update', id: editingHabit.id, title, emoji: st.emoji, color: st.color, days: st.days });
     else if (st.type === 'habit') { S.newId = id; ok = act({ type: 'habit.add', id, title, emoji: st.emoji, color: st.color, days: st.days }); }
-    else { S.newId = id; ok = act({ type: 'task.add', id, title, date: st.date, time: st.time }); }
+    else { S.newId = id; ok = act({ type: 'task.add', id, title, date: st.date, time: st.time, due: st.due, urgent: st.urgent }); }
     if (!ok) return false;
     S.lastKind = st.type;
     haptic('success');
@@ -749,7 +775,7 @@
       color: C.COLORS[d.habits.length % C.COLORS.length],
       days: [0, 1, 2, 3, 4, 5, 6],
       date: S.sel > today ? S.sel : today,
-      time: null
+      time: null, due: null, urgent: false
     }, over || {});
   }
 
@@ -789,55 +815,47 @@
     });
   }
 
-  /* ---------- calendar ---------- */
+  /* ---------- calendar (iPhone / Apple Calendar) ---------- */
+  const evDate = task => task.due && !task.time ? task.due : task.date;
   function calendarHTML(task) {
-    const month = fmt(task.date, { month: 'short' }).replace('.', '').toUpperCase();
-    const order = S.d.local ? ['google'] : PLATFORM === 'ios' || PLATFORM === 'macos' ? ['apple', 'google', 'file']
-      : PLATFORM === 'android' ? ['google', 'file', 'apple'] : ['google', 'apple', 'file'];
+    const k = evDate(task);
+    const month = fmt(k, { month: 'short' }).replace('.', '').toUpperCase();
+    const order = S.d.local || DEMO ? ['apple'] : ['apple', 'file'];
     const btn = {
       apple: `<button data-cal="apple"><span class="bi apple">${ICON.apple}</span>${esc(t('cal_apple'))}</button>`,
-      google: `<button data-cal="google"><span class="bi">${ICON.google}</span>${esc(t('cal_google'))}</button>`,
       file: `<button data-cal="file"><span class="bi file">${ICON.file}</span>${esc(t('cal_file'))}</button>`
     };
     return `
       <div class="cal-hero">
-        <div class="cal-icon"><div class="cm">${esc(month)}</div><div class="cd">${Number(task.date.slice(8))}</div></div>
+        <div class="cal-icon"><div class="cm">${esc(month)}</div><div class="cd">${Number(k.slice(8))}</div></div>
         <h3>${esc(t('cal_title'))}</h3>
-        <div class="muted"><b>${esc(task.title)}</b><br>${esc(whenLabel(task.date, task.time))}</div>
+        <div class="muted"><b>${esc(task.title)}</b><br>${esc(whenLabel(k, task.time))}</div>
       </div>
-      <div class="list-btns cal-btns">${order.map(k => btn[k]).join('')}</div>
+      <div class="list-btns cal-btns">${order.map(x => btn[x]).join('')}</div>
       <button class="ghost" data-cal="no">${esc(t('cal_no'))}</button>`;
   }
-  function googleLink(task) {
-    const p2 = n => String(n).padStart(2, '0');
-    const d = task.date.replace(/-/g, '');
-    let dates;
-    if (task.time) {
-      const [h, m] = task.time.split(':').map(Number);
-      let em = h * 60 + m + 30, ed = task.date;
-      if (em >= 1440) { em -= 1440; ed = C.addDays(task.date, 1); }
-      dates = `${d}T${p2(h)}${p2(m)}00/${ed.replace(/-/g, '')}T${p2(Math.floor(em / 60))}${p2(em % 60)}00`;
-    } else dates = `${d}/${C.addDays(task.date, 1).replace(/-/g, '')}`;
-    return 'https://calendar.google.com/calendar/render?' + new URLSearchParams({ action: 'TEMPLATE', text: task.title, dates, ctz: S.d.tz, details: 'Ritm' });
+  // pagina cal.html (pe același site) generează evenimentul și îl deschide în Calendar, în Safari
+  function calPageLink(task) {
+    const params = new URLSearchParams({ t: task.title, d: evDate(task), l: lang() });
+    if (task.time) params.set('h', task.time);
+    if (task.urgent) params.set('u', '1');
+    return new URL('cal.html', location.href.split('#')[0]).href + '#' + params.toString();
+  }
+  function openExternal(url) {
+    try { tg.openLink(url, { try_instant_view: false }); } catch (e) { window.open(url, '_blank'); }
   }
   async function calendarAction(kind, taskId) {
     haptic('light');
     await S.lastAct.catch(() => {});
-    if (S.d.local) {
-      const task = S.d.tasks.find(x => x.id === taskId);
-      if (!task) return false;
-      const url = googleLink(task);
-      try { tg.openLink(url); } catch (e) { window.open(url, '_blank'); }
-      return true;
-    }
-    if (DEMO) { toast('📅 ' + (kind === 'file' ? t('cal_sent') : kind === 'apple' ? t('cal_apple') : t('cal_google'))); return true; }
+    const task = S.d.tasks.find(x => x.id === taskId);
+    if (!task) return false;
+    if (DEMO || S.d.local) { openExternal(calPageLink(task)); return true; }
     try {
       if (kind === 'file') { await api('POST', '/api/calendar/send', { id: taskId }); toast(t('cal_sent')); return true; }
       const r = await api('POST', '/api/calendar', { id: taskId });
-      const url = kind === 'apple' ? r.ics : r.google;
-      try { tg.openLink(url); } catch (e) { window.open(url, '_blank'); }
+      openExternal(r.ics);
       return true;
-    } catch (e) { toast(errMsg(e)); return false; }
+    } catch (e) { openExternal(calPageLink(task)); return true; }
   }
   function bindCalendar(box, taskId) {
     box.addEventListener('click', async e => {
@@ -904,7 +922,8 @@
         emoji: draft.emoji && draft.type === 'habit' ? draft.emoji : undefined,
         days: Array.isArray(draft.days) && draft.days.length ? draft.days : [0, 1, 2, 3, 4, 5, 6],
         date: draft.date && draft.date >= S.d.today ? draft.date : S.d.today,
-        time: draft.time || null
+        time: draft.time || null,
+        due: C.isKey(draft.due) ? draft.due : null, urgent: !!draft.urgent
       });
       if (!st.emoji) st.emoji = EMOJIS[S.d.habits.length % EMOJIS.length];
       swapView(box, `${head(t('voice_confirm'))}
@@ -1243,6 +1262,101 @@
     draw();
   }
 
+
+  /* ---------- backup ---------- */
+  function backupText() {
+    return JSON.stringify(C.makeBackup(S.d), null, 1);
+  }
+  async function copyText(txt, ta) {
+    try { await navigator.clipboard.writeText(txt); return true; } catch (e) { /* fallback */ }
+    try { ta.focus(); ta.select(); ta.setSelectionRange(0, txt.length); return document.execCommand('copy'); } catch (e) { return false; }
+  }
+  function openBackup() {
+    haptic('light');
+    const sheet = openSheet(`
+      <div class="sheet-head"><span></span><div class="sheet-title">${esc(t('backup'))}</div><button class="link right" data-x="close">${esc(t('done'))}</button></div>
+      <div class="backup-hero"><div class="bk-icon">💾</div></div>
+      <div class="list-btns bk-btns">
+        <button data-x="save"><span class="bi bk-save">⬇️</span>${esc(t('backup_save'))}</button>
+        <button data-x="load"><span class="bi bk-load">⬆️</span>${esc(t('backup_load'))}</button>
+      </div>
+      <input type="file" id="bk-file" accept=".json,.txt,application/json,text/plain" hidden>
+      <div class="caption" style="padding:10px 4px 16px">${esc(t('backup_caption'))}</div>
+      <div id="bk-manual"></div>
+      <div class="label">${esc(t('restore_paste'))}</div>
+      <textarea id="bk-paste" class="bk-text" rows="4" placeholder='{"app":"ritm", ...}'></textarea>
+      <button class="primary" data-x="restore-text">${esc(t('restore_btn'))}</button>`);
+    const fileIn = sheet.querySelector('#bk-file');
+
+    async function restoreFrom(txt) {
+      const data = C.cleanBackup(txt);
+      if (!data) { haptic('error'); toast(t('restore_bad')); return; }
+      let when = '';
+      try { const o = JSON.parse(txt); if (o.exported) when = new Date(o.exported).toLocaleDateString(I.LOCALE[lang()]); } catch (e) { /* ignore */ }
+      const info = t('restore_info', { d: when || '—', h: data.habits.length, t: data.tasks.length });
+      if (!(await confirmBox(info + '\n\n' + t('restore_confirm')))) return;
+      await S.lastAct.catch(() => {});
+      if (act({ type: 'restore', data })) {
+        haptic('success'); closeSheet(); S.anim = 'fade'; render();
+        setTimeout(confetti, 200); toast(t('restore_ok'));
+      }
+    }
+
+    async function save() {
+      await S.lastAct.catch(() => {});
+      const txt = backupText();
+      const name = `ritm-backup-${S.d.today}.json`;
+      // 1) cu server: botul trimite fișierul în chat
+      if (!DEMO && !S.d.local) {
+        try { await api('POST', '/api/backup/send', {}); haptic('success'); toast(t('backup_sent')); return; } catch (e) { /* încearcă altfel */ }
+      }
+      // 2) meniul Share al telefonului (iPhone: „Salvează în Fișiere”)
+      try {
+        const f = new File([txt], name, { type: 'application/json' });
+        if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], title: name }); haptic('success'); return; }
+      } catch (e) { if (e && e.name === 'AbortError') return; }
+      // 3) descărcare directă (calculator)
+      if (PLATFORM === 'web' || PLATFORM === 'tdesktop' || PLATFORM === 'macos' || PLATFORM === 'weba' || PLATFORM === 'webk') {
+        try {
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(new Blob([txt], { type: 'application/json' }));
+          a.download = name; document.body.appendChild(a); a.click();
+          setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+          haptic('success'); return;
+        } catch (e) { /* fallback */ }
+      }
+      // 4) copiere manuală
+      const box = sheet.querySelector('#bk-manual');
+      box.innerHTML = `<div class="caption" style="padding:0 4px 8px">${esc(t('backup_manual'))}</div>
+        <textarea class="bk-text" id="bk-out" rows="5" readonly></textarea>
+        <button class="primary" data-x="copy">${esc(t('backup_copy'))}</button><div style="height:18px"></div>`;
+      const ta = box.querySelector('#bk-out');
+      ta.value = txt;
+      box.classList.remove('view-in'); void box.offsetWidth; box.classList.add('view-in');
+      if (await copyText(txt, ta)) toast(t('backup_copied'));
+    }
+
+    fileIn.addEventListener('change', () => {
+      const f = fileIn.files && fileIn.files[0];
+      if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => restoreFrom(String(rd.result || ''));
+      rd.onerror = () => toast(t('restore_bad'));
+      rd.readAsText(f);
+      fileIn.value = '';
+    });
+    sheet.addEventListener('click', async e => {
+      const b = e.target.closest('[data-x]');
+      if (!b) return;
+      const x = b.dataset.x;
+      if (x === 'close') closeSheet();
+      if (x === 'save') { b.classList.add('busy'); await save(); b.classList.remove('busy'); }
+      if (x === 'load') fileIn.click();
+      if (x === 'restore-text') restoreFrom(sheet.querySelector('#bk-paste').value.trim());
+      if (x === 'copy') { const ta = sheet.querySelector('#bk-out'); if (await copyText(ta.value, ta)) toast(t('backup_copied')); }
+    });
+  }
+
   /* ---------- acțiuni sarcină ---------- */
   function openTaskSheet(id) {
     const x = S.d.tasks.find(y => y.id === id);
@@ -1254,7 +1368,11 @@
       <div class="field-big"><input id="t-title" maxlength="140" value="${esc(x.title)}" autocomplete="off"></div>
       ${x.note || x.from ? `<div class="heard fwd"><div class="hl">${ICON.fwd} ${esc(x.from ? t('from_n', { n: x.from }) : t('original'))}</div>${x.note ? `<div class="quote">${esc(x.note)}</div>` : ''}</div>` : ''}
       ${x.done ? '' : `<div class="group"><div class="set-line" style="border:0"><span class="sl-label">${ICON.clock}${esc(t('time'))}</span>
-        <span class="time-wrap ${x.time ? 'has' : ''}"><input type="time" id="t-time" value="${x.time || ''}"><button class="clear" data-x="clear-time">✕</button></span></div></div>`}
+        <span class="time-wrap ${x.time ? 'has' : ''}"><input type="time" id="t-time" value="${x.time || ''}"><button class="clear" data-x="clear-time">✕</button></span></div>
+        <div class="set-line"><span class="sl-label">⏳ ${esc(t('deadline'))}</span>
+        <span class="time-wrap due-wrap ${x.due ? 'has' : ''}"><input type="date" id="t-due" value="${x.due || ''}"><button class="clear" data-x="clear-due">✕</button></span></div>
+        <div class="set-line"><span class="sl-label">❗ ${esc(t('urgent'))}</span>
+        <label class="switch red-sw"><input type="checkbox" id="t-urgent" ${x.urgent ? 'checked' : ''}><span></span></label></div></div>`}
       <div class="list-btns">
         ${!x.done ? `<button data-x="calendar">📅 ${esc(t('add_to_calendar'))}</button>` : ''}
         ${!x.done && x.date !== tomorrow ? `<button data-x="tomorrow">${esc(t('move_tomorrow'))}</button>` : ''}
@@ -1276,10 +1394,19 @@
       timeIn.parentNode.classList.toggle('has', !!v);
       act({ type: 'task.update', id, time: v });
     });
+    const dueIn = sheet.querySelector('#t-due');
+    if (dueIn) dueIn.addEventListener('change', () => {
+      const v = C.isKey(dueIn.value) ? dueIn.value : null;
+      dueIn.parentNode.classList.toggle('has', !!v);
+      act({ type: 'task.update', id, due: v });
+    });
+    const urgIn = sheet.querySelector('#t-urgent');
+    if (urgIn) urgIn.addEventListener('change', () => { haptic('select'); act({ type: 'task.update', id, urgent: urgIn.checked }); });
     sheet.addEventListener('click', e => {
       const b = e.target.closest('[data-x]');
       if (!b) return;
       const xx = b.dataset.x;
+      if (xx === 'clear-due') { dueIn.value = ''; dueIn.parentNode.classList.remove('has'); act({ type: 'task.update', id, due: null }); return; }
       if (xx === 'clear-time') { timeIn.value = ''; timeIn.parentNode.classList.remove('has'); act({ type: 'task.update', id, time: null }); return; }
       commitTitle();
       if (xx === 'calendar') { closeSheet(true); openCalendar(id); return; }
@@ -1296,6 +1423,7 @@
     const d = S.d;
     const sheet = openSheet(`
       <div class="sheet-head"><span></span><div class="sheet-title">${esc(t('settings'))}</div><button class="link right" data-x="close">${esc(t('done'))}</button></div>
+      <div class="list-btns" style="margin-bottom:18px"><button data-x="backup">💾 ${esc(t('backup'))}</button></div>
       <div class="label">${ICON.globe} ${esc(t('language'))}</div>
       <div class="seg seg3" data-i="${I.LANGS.indexOf(lang())}"><span class="thumb"></span>
         ${I.LANGS.map(l => `<button data-lang="${l}" class="${l === lang() ? 'on' : ''}">${esc(I.LANG_NAME[l])}</button>`).join('')}</div>
@@ -1323,6 +1451,7 @@
     }
     sheet.addEventListener('click', e => {
       if (e.target.closest('[data-x="close"]')) return closeSheet();
+      if (e.target.closest('[data-x="backup"]')) { closeSheet(true); return openBackup(); }
       const b = e.target.closest('[data-lang]');
       if (!b || b.dataset.lang === lang()) return;
       haptic('select');
